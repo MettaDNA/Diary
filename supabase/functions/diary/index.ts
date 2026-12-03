@@ -201,7 +201,7 @@ const PHOTO_SCHEMA = {
 
 async function readPhoto(h: any, body: any) {
   const key = Deno.env.get("ANTHROPIC_API_KEY");
-  if (!key) return json({ error: "photo_not_set_up", message: "Photo reading isn't switched on yet." }, 400);
+  if (!key && !Deno.env.get("GOOGLE_VISION_KEY")) return json({ error: "photo_not_set_up", message: "Photo reading isn't switched on yet." }, 400);
 
   const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const { count } = await db.from("photo_reads").select("id", { count: "exact", head: true })
@@ -219,6 +219,17 @@ async function readPhoto(h: any, body: any) {
   const tagNames: string[] = (h.tags || []).map((t: any) => t.name);
 
   const { data: log } = await db.from("photo_reads").insert({ household_id: h.id }).select("id").single();
+
+  if (!key) {
+    try {
+      const text = await googleText(image);
+      if (log) await db.from("photo_reads").update({ ok: true }).eq("id", log.id);
+      const entries = pageToEntries(text, pageHint || today);
+      return json({ entries, note: entries.length ? "Read by Google. Please check the words and days." : "" });
+    } catch (err) {
+      return json({ error: "read_failed", message: (err as Error).message }, 502);
+    }
+  }
 
   const client = new Anthropic({ apiKey: key });
   const prompt = [
@@ -271,6 +282,92 @@ async function readPhoto(h: any, body: any) {
   }
 }
 
+
+// ---------- Google Cloud Vision (free for the first 1,000 reads a month), used when there is no Claude key
+
+async function googleText(image: string) {
+  const key = Deno.env.get("GOOGLE_VISION_KEY");
+  if (!key) throw new Error("no_google");
+  const res = await fetch("https://vision.googleapis.com/v1/images:annotate?key=" + encodeURIComponent(key), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requests: [{
+      image: { content: image },
+      features: [{ type: "DOCUMENT_TEXT_DETECTION" }],
+      imageContext: { languageHints: ["en-t-i0-handwrit"] },
+    }] }),
+  });
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || data.responses?.[0]?.error) {
+    console.error("vision failed", res.status, JSON.stringify(data).slice(0, 400));
+    const msg = String(data.error?.message || data.responses?.[0]?.error?.message || "");
+    if (/billing/i.test(msg)) throw new Error("Google needs billing switched on for this project.");
+    if (res.status === 400 || res.status === 403) throw new Error("Google didn't accept the key. Check the Google setup.");
+    throw new Error("Google couldn't read it just now. Please try again.");
+  }
+  return String(data.responses?.[0]?.fullTextAnnotation?.text || "");
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+// Pull a written time out of a line: "3pm", "10.30am", "at 2", "14:00"
+function takeTime(line: string) {
+  let time = "";
+  let rest = line;
+  const m = line.match(/\b(?:at\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)\b/i) ||
+    line.match(/\b(\d{1,2})[:.](\d{2})\b/) || line.match(/\bat\s+(\d{1,2})\b/i);
+  if (m) {
+    let h = Number(m[1]);
+    const min = m[2] ? Number(m[2]) : 0;
+    const ap = (m[3] || "").toLowerCase().replace(/\./g, "");
+    if (ap === "pm" && h < 12) h += 12;
+    if (ap === "am" && h === 12) h = 0;
+    if (!ap && h >= 1 && h <= 6) h += 12; // "at 2" is most likely the afternoon
+    if (h < 24 && min < 60) {
+      time = pad2(h) + ":" + pad2(min);
+      rest = (line.slice(0, m.index) + " " + line.slice((m.index || 0) + m[0].length)).replace(/\s+/g, " ").replace(/^[\s,–—-]+|[\s,–—-]+$/g, "").trim();
+    }
+  }
+  return { time, rest };
+}
+
+const WD = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+function dateFromHeading(line: string, pageDate: string) {
+  const t = line.trim().toLowerCase().replace(/[.,]/g, "");
+  const m = t.match(/^(sun|mon|tue|wed|thu|fri|sat)[a-z]*(?:\s+(\d{1,2})(?:st|nd|rd|th)?)?(?:\s+[a-z]+)?$/) || t.match(/^()(\d{1,2})(?:st|nd|rd|th)(?:\s+[a-z]+)?$/);
+  if (!m) return "";
+  const base = new Date(pageDate + "T12:00:00Z");
+  if (m[2]) {
+    const dom = Number(m[2]);
+    let best = "", bestDiff = 1e9;
+    for (const off of [-1, 0, 1]) {
+      const d = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + off, dom, 12));
+      if (d.getUTCDate() !== dom) continue;
+      const diff = Math.abs(d.getTime() - base.getTime());
+      if (diff < bestDiff) { bestDiff = diff; best = d.toISOString().slice(0, 10); }
+    }
+    return best;
+  }
+  const want = WD.indexOf(m[1]);
+  const monday = new Date(base); monday.setUTCDate(base.getUTCDate() - ((base.getUTCDay() + 6) % 7));
+  const d = new Date(monday); d.setUTCDate(monday.getUTCDate() + ((want + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+
+function pageToEntries(text: string, pageDate: string) {
+  const entries: any[] = [];
+  let date = "";
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.length < 2) continue;
+    const head = dateFromHeading(line, pageDate);
+    if (head) { date = head; continue; }
+    const { time, rest } = takeTime(line);
+    if (!rest || rest.length < 2) continue;
+    entries.push({ date: date || pageDate, time, all_day: false, title: rest, tag: "", unsure: date ? "" : "No date found, so it uses the day you were looking at." });
+  }
+  return entries.slice(0, 40);
+}
+
 // ---------- handwritten notes (written with a finger in the app)
 
 const INK_SCHEMA = {
@@ -287,7 +384,7 @@ const INK_PROMPT = [
 
 async function readInk(h: any, body: any) {
   const key = Deno.env.get("ANTHROPIC_API_KEY");
-  if (!key) return json({ error: "photo_not_set_up", message: "Handwriting reading isn't switched on yet." }, 400);
+  if (!key && !Deno.env.get("GOOGLE_VISION_KEY")) return json({ error: "photo_not_set_up", message: "Handwriting reading isn't switched on yet." }, 400);
   const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const { count } = await db.from("photo_reads").select("id", { count: "exact", head: true })
     .eq("household_id", h.id).gte("created_at", since);
@@ -295,6 +392,16 @@ async function readInk(h: any, body: any) {
   const image = String(body.image || "");
   if (!image || image.length > 3_000_000) return json({ error: "bad_image", message: "That note didn't come through." }, 400);
   const { data: log } = await db.from("photo_reads").insert({ household_id: h.id }).select("id").single();
+  if (!key) {
+    try {
+      const text = (await googleText(image)).replace(/\s+/g, " ").trim();
+      if (log) await db.from("photo_reads").update({ ok: true }).eq("id", log.id);
+      const { time, rest } = takeTime(text);
+      return json({ text: rest || text, time, all_day: false, unsure: "" });
+    } catch (err) {
+      return json({ error: "read_failed", message: (err as Error).message }, 502);
+    }
+  }
   try {
     const client = new Anthropic({ apiKey: key });
     // deno-lint-ignore no-explicit-any
@@ -341,7 +448,7 @@ Deno.serve(async (req) => {
       name: h.name, tags: h.tags, tagsUpdatedAt: h.tags_updated_at,
       settings: h.settings, settingsUpdatedAt: h.settings_updated_at,
       calendars: publicCalendars(h.calendars),
-      photo: !!Deno.env.get("ANTHROPIC_API_KEY"),
+      photo: !!(Deno.env.get("ANTHROPIC_API_KEY") || Deno.env.get("GOOGLE_VISION_KEY")),
     });
   }
 
@@ -391,7 +498,7 @@ Deno.serve(async (req) => {
       tags: fresh.tags, tagsUpdatedAt: fresh.tags_updated_at,
       settings: fresh.settings, settingsUpdatedAt: fresh.settings_updated_at,
       calendars: publicCalendars(fresh.calendars),
-      photo: !!Deno.env.get("ANTHROPIC_API_KEY"),
+      photo: !!(Deno.env.get("ANTHROPIC_API_KEY") || Deno.env.get("GOOGLE_VISION_KEY")),
     });
   }
 

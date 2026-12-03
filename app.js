@@ -906,8 +906,8 @@ function DetailSheet({ a, it: itIn }) {
         <div style="flex:1;min-width:0">
           ${isDiary
             ? e.ink ? html`<div><img class=${'inkbig' + (e.isPhoto ? ' photo' : '')} src=${e.ink} alt=${e.isPhoto ? 'Diary page photo' : 'Handwritten note'} />
-                ${e.inkPending && photoOn && html`<div class="hint" style="margin-top:4px">Claude is reading this…</div>`}
-                ${e.inkUnsure && html`<div class="hint" style="margin-top:4px">Claude wasn't sure about: ${e.inkUnsure}</div>`}
+                ${e.inkPending && photoOn && html`<div class="hint" style="margin-top:4px">Reading your handwriting…</div>`}
+                ${e.inkUnsure && html`<div class="hint" style="margin-top:4px">Not sure about: ${e.inkUnsure}</div>`}
                 <label class="label" for="inkwords" style="margin-top:6px">Words for searching</label>
                 <input id="inkwords" class="field" value=${/^(Handwritten note|Diary page)$/.test(title) ? '' : title} placeholder="e.g. Dentist" onInput=${(ev) => setTitle(ev.target.value || (e.isPhoto ? 'Diary page' : 'Handwritten note'))} onBlur=${() => { const t = title.trim(); if (t && t !== e.title) putEntry({ ...e, title: t, inkPending: false }); }} /></div>`
             : html`<input aria-label="Title" class=${'field' + (hand ? ' hand' : '')} style="font-weight:700;font-size:20px;border-color:transparent;padding:4px 0" value=${title} onInput=${(ev) => setTitle(ev.target.value)} onBlur=${saveTitle} />`
@@ -969,7 +969,7 @@ function WriteSheet({ a }) {
       if (!words) recognizeInk(entry, out.jpegB64);
       close(); setFilters([]);
       if (day !== cur) openDay(day);
-      showToast(!words && readerOn ? 'Saved in your handwriting. Claude is reading it…' : 'Saved in your handwriting.');
+      showToast(!words && readerOn ? 'Saved in your handwriting. Reading it now…' : 'Saved in your handwriting.');
       return;
     }
     const entry = { id: uuid(), kind: 'entry', date: day, time: allDay ? '' : p.time, allDay, title: allDay ? draft.trim() : p.title, icon, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() };
@@ -993,7 +993,7 @@ function WriteSheet({ a }) {
         <button class="sbtn" disabled=${!strokes} onClick=${() => pad.current && pad.current.clear()}>Clear</button>
       </div>
       <label class="label" for="inklabel" style="margin-top:2px">A few words for searching (optional)</label>
-      <input id="inklabel" class="field" value=${label} onInput=${(e) => setLabel(e.target.value)} placeholder=${readerOn ? 'Leave empty and Claude reads it' : 'e.g. Dentist'} autocomplete="off" />
+      <input id="inklabel" class="field" value=${label} onInput=${(e) => setLabel(e.target.value)} placeholder=${readerOn ? 'Leave empty and it gets read for you' : 'e.g. Dentist'} autocomplete="off" />
       <div class="hint" style="font-size:13px;margin-top:-4px">Tip: tap the microphone on the keyboard and just say it.</div>
       <div class="kv" style="border-top:1px solid #EFEBE3"><span>Time (optional)</span><span style="display:flex;gap:6px;align-items:center"><input type="time" value=${handTime} onChange=${(e) => setHandTime(e.target.value)} />${handTime && html`<button class="linkbtn" style="height:32px;font-size:13px" onClick=${() => setHandTime('')}>Clear</button>`}</span></div>
       ` : html`
@@ -1177,7 +1177,7 @@ function SettingsSheet({ a }) {
         <button class="grow" style="width:100%;border:none;background:transparent;text-align:left" onClick=${() => restoreRef.current && restoreRef.current.click()}><span class="t"><b style="color:#2F5FD0">Restore from a backup</b><small>Adds back anything from a backup file. Nothing is lost.</small></span></button>
         <input type="file" accept="application/json,.json" ref=${restoreRef} style="display:none" onChange=${restore} />
       </div>`
-      : html`<div class="group"><div class="grow"><span class="t"><b>${s.photo ? 'Ready' : 'Not switched on yet'}</b><small>${s.photo ? 'Claude reads your handwriting. Photos are not kept.' : 'David needs to add a Claude key to switch this on.'}</small></span></div></div>`}
+      : html`<div class="group"><div class="grow"><span class="t"><b>${s.photo ? 'Ready' : 'Not switched on yet'}</b><small>${s.photo ? 'Your handwriting is read for you. Photos are not kept.' : 'David needs to add the Google (or Claude) key to switch this on.'}</small></span></div></div>`}
 
       ${!local && html`<div class="label" style="padding:12px 4px 0">Sharing</div>
       <div class="group">
@@ -1274,12 +1274,12 @@ function PhotoSheet({ a }) {
   };
   const upd = (k, patch) => setFound(found.map((x) => x.k === k ? { ...x, ...patch } : x));
   return html`<div class="full sheet" role="dialog" aria-label="Add from a diary photo">
-    <div class="sheetHead"><h2 style="font-size:22px">${step2 === 'review' ? `Claude found ${found.length} ${found.length === 1 ? 'entry' : 'entries'}` : 'Diary photo'}</h2>
+    <div class="sheetHead"><h2 style="font-size:22px">${step2 === 'review' ? `Found ${found.length} ${found.length === 1 ? 'entry' : 'entries'}` : 'Diary photo'}</h2>
       <button class="closebtn" style="background:#E9E5DC" aria-label="Close" onClick=${close}>${Ic.x()}</button></div>
     <input type="file" accept="image/*" ref=${fileRef} onChange=${onFile} style="display:none" />
     ${step2 === 'pick' && html`
       <div class="hint" style="font-size:15px">${photoOn
-        ? 'Take a photo of a page in your paper diary, or pick one you already took. Claude reads your handwriting and suggests entries. Nothing is saved until you say so.'
+        ? 'Take a photo of a page in your paper diary, or pick one you already took. The app reads your handwriting and suggests entries. Nothing is saved until you say so.'
         : 'Take a photo of a page in your paper diary, or pick one you already took. It is kept on the day you choose, so the page is always with you.'}</div>
       <div style="flex:1"></div>
       ${err && html`<div class="err">${err}</div>`}
