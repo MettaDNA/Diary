@@ -448,7 +448,7 @@ function App() {
     if (dayCache.has(d)) return dayCache.get(d);
     const out = [];
     for (const e of diary) {
-      if (occursOn(e, d)) out.push({ key: 'd:' + e.id + ':' + d, kind: 'diary', entry: e, date: d, time: e.time || '', allDay: !!e.allDay, title: e.title, ink: e.ink || '', tag: e.tag || '', done: (e.doneOn || []).includes(d), repeat: e.repeat || '', src: e.via === 'diary photo' ? 'Our diary, from a photo' : 'Our diary' });
+      if (occursOn(e, d)) out.push({ key: 'd:' + e.id + ':' + d, kind: 'diary', entry: e, date: d, time: e.time || '', allDay: !!e.allDay, title: e.title, ink: e.ink || '', isPhoto: !!e.isPhoto, tag: e.tag || '', done: (e.doneOn || []).includes(d), repeat: e.repeat || '', src: e.via === 'diary photo' ? 'Our diary, from a photo' : 'Our diary' });
     }
     for (const it of eventsByDate[d] || []) out.push(it);
     out.sort(byTime);
@@ -610,7 +610,8 @@ function App() {
         <button class="tick" aria-label=${(it.done ? 'Mark not done: ' : 'Mark done: ') + it.title} aria-pressed=${it.done ? 'true' : 'false'} onClick=${() => toggleDone(it)}>
           <span class=${'box' + (it.done ? ' on' : '')}>${it.done && Ic.check('#fff', 13)}</span></button>
         <button class="row" style="flex:1;min-width:0;height:44px;padding-left:2px;gap:8px" onClick=${() => { setDetail(it); setSheet('detail'); }}>
-          <span class=${'ttl' + (it.done ? ' done' : '') + (hand ? ' hand' : '')} style="font-weight:500">${it.title}</span>
+          ${it.isPhoto ? html`<img class="picthumb" src=${it.ink} alt="" />` : ''}
+          ${it.ink && !it.isPhoto ? html`<img class=${'inkimg' + (it.done ? ' done' : '')} src=${it.ink} alt=${it.title} />` : html`<span class=${'ttl' + (it.done ? ' done' : '') + (hand ? ' hand' : '')} style="font-weight:500">${it.title}</span>`}
           ${t && html`<span style=${`flex-shrink:0;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:${t.color}`}><span class="dot s7" style=${`background:${t.color}`}></span>${t.name}</span>`}
         </button></div>`; })}
       ${hidden > 0 && html`<button class="more" onClick=${() => setExpanded(true)}>+ ${hidden} more on this day</button>`}
@@ -825,14 +826,17 @@ function DetailSheet({ a, it: itIn }) {
   const isDiary = it.kind === 'diary';
   const e = it.entry;
   const [title, setTitle] = useState(it.title);
-  const saveTitle = () => { if (isDiary && title.trim() && title.trim() !== e.title) putEntry({ ...e, title: title.trim() }); };
+  const saveTitle = () => { if (isDiary && title.trim() && title.trim() !== e.title) putEntry({ ...e, title: title.trim(), ...(e.ink ? { inkPending: false } : {}) }); };
   return html`<div class="scrim" onClick=${(ev) => ev.target === ev.currentTarget && (saveTitle(), close())}>
     <div class="bsheet sheet" role="dialog" aria-label="Entry details">
       <div style="display:flex;align-items:flex-start;gap:8px">
         <div style="flex:1;min-width:0">
           ${isDiary
-            ? e.ink ? html`<div><img class="inkbig" src=${e.ink} alt="Handwritten note" />
-                <div class="hint" style="margin-top:4px">${e.inkPending ? (photoOn ? 'Claude is reading this…' : 'Claude can read this once handwriting reading is switched on.') : html`Claude read this as: <b>${e.title}</b>`}${e.inkUnsure ? html`<br />Not sure about: ${e.inkUnsure}` : ''}</div></div>`
+            ? e.ink ? html`<div><img class=${'inkbig' + (e.isPhoto ? ' photo' : '')} src=${e.ink} alt=${e.isPhoto ? 'Diary page photo' : 'Handwritten note'} />
+                ${e.inkPending && photoOn && html`<div class="hint" style="margin-top:4px">Claude is reading this…</div>`}
+                ${e.inkUnsure && html`<div class="hint" style="margin-top:4px">Claude wasn't sure about: ${e.inkUnsure}</div>`}
+                <label class="label" for="inkwords" style="margin-top:6px">Words for searching</label>
+                <input id="inkwords" class="field" value=${/^(Handwritten note|Diary page)$/.test(title) ? '' : title} placeholder="e.g. Dentist" onInput=${(ev) => setTitle(ev.target.value || (e.isPhoto ? 'Diary page' : 'Handwritten note'))} onBlur=${() => { const t = title.trim(); if (t && t !== e.title) putEntry({ ...e, title: t, inkPending: false }); }} /></div>`
             : html`<input aria-label="Title" class=${'field' + (hand ? ' hand' : '')} style="font-weight:700;font-size:20px;border-color:transparent;padding:4px 0" value=${title} onInput=${(ev) => setTitle(ev.target.value)} onBlur=${saveTitle} />`
             : html`<div style=${hand ? 'font-family:var(--hand);font-size:32px;font-weight:700;line-height:1.05' : 'font-size:22px;font-weight:700;line-height:1.2'}>${it.title}</div>`}
           <div style="font-size:14px;color:#5B5862;margin-top:4px">${longDate(it.date)}, ${it.allDay ? 'all day' : it.time ? timeText(it) + (it.end ? ' to ' + timeText({ time: it.end }) : '') : 'to-do'}</div>
@@ -873,6 +877,7 @@ function WriteSheet({ a }) {
   const [mode, setMode] = useState(s.settings.writeMode || 'type');
   const [strokes, setStrokes] = useState(0);
   const [handTime, setHandTime] = useState('');
+  const [label, setLabel] = useState('');
   const pad = useRef(null);
   const p = parseDraft(draft);
   const canSave = mode === 'hand' ? strokes > 0 : !!draft.trim();
@@ -883,11 +888,12 @@ function WriteSheet({ a }) {
     if (!canSave) return;
     if (mode === 'hand') {
       const out = pad.current && pad.current.exportPng(); if (!out) return;
-      const entry = putEntry({ id: uuid(), kind: 'entry', date: day, time: allDay ? '' : handTime, timeSetByHand: !!handTime, allDay, title: 'Handwritten note', ink: out.png, inkPending: true, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() });
-      recognizeInk(entry, out.jpegB64);
+      const words = label.trim();
+      const entry = putEntry({ id: uuid(), kind: 'entry', date: day, time: allDay ? '' : handTime, timeSetByHand: !!handTime, allDay, title: words || 'Handwritten note', ink: out.png, inkPending: !words, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() });
+      if (!words) recognizeInk(entry, out.jpegB64);
       close(); setFilters([]);
       if (day !== cur) openDay(day);
-      showToast(readerOn ? 'Saved in your handwriting. Claude is reading it…' : 'Saved in your handwriting.');
+      showToast(!words && readerOn ? 'Saved in your handwriting. Claude is reading it…' : 'Saved in your handwriting.');
       return;
     }
     const entry = { id: uuid(), kind: 'entry', date: day, time: allDay ? '' : p.time, allDay, title: allDay ? draft.trim() : p.title, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() };
@@ -904,12 +910,15 @@ function WriteSheet({ a }) {
         <button class=${'seg' + (mode === 'hand' ? ' on' : '')} aria-pressed=${mode === 'hand' ? 'true' : 'false'} onClick=${() => pickMode('hand')}>Write by hand</button>
       </div>
       ${mode === 'hand' ? html`
-      <div class="hint">Write with your finger, just like in your diary. ${readerOn ? 'Claude reads it so you can search for it later.' : 'It is kept in your handwriting.'}</div>
+      <div class="hint">Write with your finger, just like in your diary. It is kept in your handwriting.</div>
       <${InkPad} padRef=${pad} onChange=${setStrokes} />
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:-4px">
         <button class="sbtn" disabled=${!strokes} onClick=${() => pad.current && pad.current.undo()}>Undo</button>
         <button class="sbtn" disabled=${!strokes} onClick=${() => pad.current && pad.current.clear()}>Clear</button>
       </div>
+      <label class="label" for="inklabel" style="margin-top:2px">A few words for searching (optional)</label>
+      <input id="inklabel" class="field" value=${label} onInput=${(e) => setLabel(e.target.value)} placeholder=${readerOn ? 'Leave empty and Claude reads it' : 'e.g. Dentist'} autocomplete="off" />
+      <div class="hint" style="font-size:13px;margin-top:-4px">Tip: tap the microphone on the keyboard and just say it.</div>
       <div class="kv" style="border-top:1px solid #EFEBE3"><span>Time (optional)</span><span style="display:flex;gap:6px;align-items:center"><input type="time" value=${handTime} onChange=${(e) => setHandTime(e.target.value)} />${handTime && html`<button class="linkbtn" style="height:32px;font-size:13px" onClick=${() => setHandTime('')}>Clear</button>`}</span></div>
       ` : html`
       <label for="draft" class="hint">Write it like you would in your diary. Add a time such as “3pm” to put it on the timeline.</label>
@@ -1143,11 +1152,21 @@ function PhotoSheet({ a }) {
   const [err, setErr] = useState('');
   const [editing, setEditing] = useState(null);
   const fileRef = useRef(null);
+  const [keepDay, setKeepDay] = useState(cur);
+  const [picLabel, setPicLabel] = useState('');
+  const [rawFile, setRawFile] = useState(null);
+  const keepPhoto = async () => {
+    try {
+      const small = await shrink(rawFile, 1000, 0.7);
+      putEntry({ id: uuid(), kind: 'entry', date: keepDay, time: '', allDay: false, title: picLabel.trim() || 'Diary page', ink: small.url, isPhoto: true, inkPending: false, tag: '', repeat: '', doneOn: [], via: 'diary photo', createdAt: now() });
+      close(); setFilters([]); openDay(keepDay); showToast('Diary page kept.');
+    } catch (_) { setErr("Couldn't keep that photo. Try another one."); }
+  };
   const pick = () => fileRef.current && fileRef.current.click();
   const onFile = async (ev) => {
     const f = ev.target.files && ev.target.files[0]; if (!f) return;
     setErr('');
-    try { setImg(await shrink(f)); setStep('shot'); } catch (_) { setErr("Couldn't open that photo. Try another one."); }
+    try { setRawFile(f); setImg(await shrink(f)); setStep('shot'); } catch (_) { setErr("Couldn't open that photo. Try another one."); }
   };
   const read = async () => {
     setStep('reading'); setErr('');
@@ -1176,17 +1195,22 @@ function PhotoSheet({ a }) {
       <button class="closebtn" style="background:#E9E5DC" aria-label="Close" onClick=${close}>${Ic.x()}</button></div>
     <input type="file" accept="image/*" ref=${fileRef} onChange=${onFile} style="display:none" />
     ${step2 === 'pick' && html`
-      <div class="hint" style="font-size:15px">Take a photo of a page in your paper diary, or pick one you already took. Claude reads your handwriting and suggests entries. Nothing is saved until you say so.</div>
-      ${!photoOn && html`<div class="banner dup" style="margin:0"><div class="txt">Photo reading isn't switched on yet. It needs a Claude key, added once in Settings under Diary photos.</div>
-        <button class="btn-amber" onClick=${() => setSheet('settings')}>Settings</button></div>`}
+      <div class="hint" style="font-size:15px">${photoOn
+        ? 'Take a photo of a page in your paper diary, or pick one you already took. Claude reads your handwriting and suggests entries. Nothing is saved until you say so.'
+        : 'Take a photo of a page in your paper diary, or pick one you already took. It is kept on the day you choose, so the page is always with you.'}</div>
       <div style="flex:1"></div>
       ${err && html`<div class="err">${err}</div>`}
-      <button class="bigbtn" disabled=${!photoOn} onClick=${pick}>Take or choose a photo</button>`}
+      <button class="bigbtn" onClick=${pick}>Take or choose a photo</button>`}
     ${step2 === 'shot' && html`
       <div class="photoPrev"><img src=${img.url} alt="Your diary page" /></div>
       ${err && html`<div class="err">${err}</div>`}
-      <div style="display:flex;gap:10px"><button class="bigbtn light" style="flex:1" onClick=${pick}>Different photo</button>
-        <button class="bigbtn" style="flex:1.4" onClick=${read}>Read my diary page</button></div>`}
+      ${photoOn ? html`<div style="display:flex;gap:10px"><button class="bigbtn light" style="flex:1" onClick=${pick}>Different photo</button>
+        <button class="bigbtn" style="flex:1.4" onClick=${read}>Read my diary page</button></div>` : html`
+        <div class="kv"><span>Keep it on</span><input type="date" value=${keepDay} onChange=${(e) => e.target.value && setKeepDay(e.target.value)} /></div>
+        <label class="label" for="piclabel">A few words for searching (optional)</label>
+        <input id="piclabel" class="field" value=${picLabel} onInput=${(e) => setPicLabel(e.target.value)} placeholder="e.g. Week of the 7th" autocomplete="off" />
+        <div style="display:flex;gap:10px"><button class="bigbtn light" style="flex:1" onClick=${pick}>Different photo</button>
+        <button class="bigbtn" style="flex:1.4" onClick=${keepPhoto}>Keep this page</button></div>`}`}
     ${step2 === 'reading' && html`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px">
         <div class="pulse" style="font-size:20px;font-weight:600;color:#45434B">Reading your handwriting…</div><div style="font-size:14px;color:#6A6670">This takes a few seconds.</div></div>`}
     ${step2 === 'review' && html`
@@ -1215,14 +1239,14 @@ function PhotoSheet({ a }) {
   </div>`;
 }
 // shrink a photo to at most 1800px on the long side, as JPEG
-async function shrink(file) {
+async function shrink(file, max = 1800, q = 0.85) {
   const url = URL.createObjectURL(file);
   const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-  const max = 1800, scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
   const c = document.createElement('canvas');
   c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  const dataUrl = c.toDataURL('image/jpeg', 0.85);
+  const dataUrl = c.toDataURL('image/jpeg', q);
   return { url: dataUrl, b64: dataUrl.split(',')[1] };
 }
 
