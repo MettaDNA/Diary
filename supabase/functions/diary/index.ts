@@ -19,7 +19,7 @@ const db = createClient(
   { auth: { persistSession: false } },
 );
 
-const PHOTO_LIMIT_PER_DAY = 40;
+const PHOTO_LIMIT_PER_DAY = 200; // photos and handwritten notes together
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -271,6 +271,54 @@ async function readPhoto(h: any, body: any) {
   }
 }
 
+// ---------- handwritten notes (written with a finger in the app)
+
+const INK_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["text", "time", "all_day", "unsure"],
+  properties: { text: { type: "string" }, time: { type: "string" }, all_day: { type: "boolean" }, unsure: { type: "string" } },
+};
+const INK_PROMPT = [
+  "This is a short diary entry Pamela wrote with her finger on her phone.",
+  "Read the handwriting. Put the words in text, tidied up but in her words, without any time in it.",
+  "If she wrote a time (like '3pm', '10.30', 'at 2'), put it in time as 24-hour HH:MM; afternoon is likely for 1 to 6 without am/pm. Otherwise leave time empty.",
+  "Set all_day true only for birthdays, holidays or whole-day things.",
+  "If any word is hard to read, give your best reading and say what's unclear in unsure; otherwise leave unsure empty.",
+].join("\n");
+
+async function readInk(h: any, body: any) {
+  const key = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!key) return json({ error: "photo_not_set_up", message: "Handwriting reading isn't switched on yet." }, 400);
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { count } = await db.from("photo_reads").select("id", { count: "exact", head: true })
+    .eq("household_id", h.id).gte("created_at", since);
+  if ((count || 0) >= PHOTO_LIMIT_PER_DAY) return json({ error: "limit", message: "That's a lot for today. Try again tomorrow." }, 429);
+  const image = String(body.image || "");
+  if (!image || image.length > 3_000_000) return json({ error: "bad_image", message: "That note didn't come through." }, 400);
+  const { data: log } = await db.from("photo_reads").insert({ household_id: h.id }).select("id").single();
+  try {
+    const client = new Anthropic({ apiKey: key });
+    // deno-lint-ignore no-explicit-any
+    const params: any = {
+      model: "claude-opus-5-5", max_tokens: 4000,
+      betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
+      output_config: { effort: "low", format: { type: "json_schema", schema: INK_SCHEMA } },
+      messages: [{ role: "user", content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
+        { type: "text", text: INK_PROMPT },
+      ] }],
+    };
+    const msg = await client.beta.messages.create(params);
+    if (msg.stop_reason === "refusal") return json({ error: "refused", message: "Claude couldn't read that note." }, 422);
+    const text = msg.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+    const r = JSON.parse(text);
+    if (log) await db.from("photo_reads").update({ ok: true }).eq("id", log.id);
+    return json(r);
+  } catch (err) {
+    console.error("ink read failed", err);
+    return json({ error: "read_failed", message: "Couldn't read the note just now." }, 502);
+  }
+}
+
 // ---------- main handler
 
 Deno.serve(async (req) => {
@@ -400,6 +448,7 @@ Deno.serve(async (req) => {
   }
 
   if (action === "readPhoto") return await readPhoto(h, body);
+  if (action === "readInk") return await readInk(h, body);
 
   return json({ error: "unknown_action" }, 400);
 });

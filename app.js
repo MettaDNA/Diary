@@ -72,6 +72,28 @@ function loadStore() {
     cursor: null, dirty: [], calendars: [], events: [], eventsAt: null, photo: false, lastSync: null
   };
 }
+// Moving from "this phone only" to a shared diary: keep everything on the phone and upload it.
+function joinStore(p, code, hello) {
+  const fromLocal = p.code === 'local-only';
+  const base = fromLocal ? p : { ...loadStoreFresh(), claudeKey: p.claudeKey };
+  const ids = Object.keys(base.entries || {});
+  return {
+    ...base, code, cursor: null,
+    dirty: fromLocal ? ids : [],
+    entries: fromLocal ? base.entries : {},
+    tagsDirty: fromLocal && base.tagsUpdatedAt > '1970-01-01T00:00:00Z',
+    settingsDirty: fromLocal && base.settingsUpdatedAt > '1970-01-01T00:00:00Z',
+    tags: !fromLocal && hello && hello.tags && hello.tags.length ? hello.tags : base.tags,
+    calendars: (hello && hello.calendars) || [], events: [], eventsAt: null, photo: !!(hello && hello.photo)
+  };
+}
+function loadStoreFresh() {
+  return {
+    code: '', entries: {}, tags: DEFAULT_TAGS, tagsUpdatedAt: '1970-01-01T00:00:00Z', tagsDirty: false,
+    settings: DEFAULT_SETTINGS, settingsUpdatedAt: '1970-01-01T00:00:00Z', settingsDirty: false,
+    cursor: null, dirty: [], calendars: [], events: [], eventsAt: null, photo: false, lastSync: null
+  };
+}
 function saveStore(s) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (_) { /* full or blocked */ } }
 
 async function api(code, action, body = {}) {
@@ -114,6 +136,9 @@ function photoPrompt({ today, weekday, pageDate, tagNames }) {
   ].join('\n');
 }
 async function readPhotoDirect(key, b64, info) {
+  return claudeImageDirect(key, b64, 'image/jpeg', photoPrompt(info), PHOTO_SCHEMA);
+}
+async function claudeImageDirect(key, b64, mediaType, prompt, schema) {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -123,10 +148,10 @@ async function readPhotoDirect(key, b64, info) {
     },
     body: JSON.stringify({
       model: 'claude-opus-5-5', max_tokens: 16000, fallbacks: 'default',
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: PHOTO_SCHEMA } },
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
       messages: [{ role: 'user', content: [
-        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } },
-        { type: 'text', text: photoPrompt(info) }
+        { type: 'image', source: { type: 'base64', media_type: mediaType, data: b64 } },
+        { type: 'text', text: prompt }
       ] }]
     })
   });
@@ -142,6 +167,82 @@ async function readPhotoDirect(key, b64, info) {
   if (data.stop_reason === 'refusal') throw new Error("Claude couldn't read that photo. Try another one.");
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
   return JSON.parse(text);
+}
+
+// ---------------------------------------------------------------- handwriting
+const INK_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['text', 'time', 'all_day', 'unsure'],
+  properties: { text: { type: 'string' }, time: { type: 'string' }, all_day: { type: 'boolean' }, unsure: { type: 'string' } }
+};
+const INK_PROMPT = [
+  'This is a short diary entry Pamela wrote with her finger on her phone.',
+  'Read the handwriting. Put the words in text, tidied up but in her words, without any time in it.',
+  "If she wrote a time (like '3pm', '10.30', 'at 2'), put it in time as 24-hour HH:MM; afternoon is likely for 1 to 6 without am/pm. Otherwise leave time empty.",
+  'Set all_day true only for birthdays, holidays or whole-day things.',
+  "If any word is hard to read, give your best reading and say what's unclear in unsure; otherwise leave unsure empty."
+].join('\n');
+const INK = '#22345A';
+function pngToJpegB64(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => {
+      const w = document.createElement('canvas'); w.width = im.naturalWidth || 1; w.height = im.naturalHeight || 1;
+      const g = w.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w.width, w.height); g.drawImage(im, 0, 0);
+      resolve(w.toDataURL('image/jpeg', 0.9).split(',')[1]);
+    };
+    im.onerror = reject; im.src = dataUrl;
+  });
+}
+
+function InkPad({ padRef, onChange }) {
+  const cv = useRef(null);
+  useEffect(() => {
+    const c = cv.current; const dpr = window.devicePixelRatio || 1;
+    const r = c.getBoundingClientRect();
+    c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+    const g = c.getContext('2d'); g.scale(dpr, dpr);
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = INK;
+    const strokes = []; let cur = null;
+    const pos = (e) => { const b = c.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top, w: e.pressure && e.pointerType === 'pen' ? 1.6 + e.pressure * 2.4 : 2.8 }; };
+    const redraw = () => {
+      g.clearRect(0, 0, r.width, r.height);
+      for (const st of strokes) {
+        if (st.length === 1) { g.fillStyle = INK; g.beginPath(); g.arc(st[0].x, st[0].y, st[0].w / 2, 0, 7); g.fill(); continue; }
+        for (let i = 1; i < st.length; i++) {
+          const a0 = st[i - 1], a1 = st[i];
+          g.lineWidth = a1.w; g.beginPath(); g.moveTo(a0.x, a0.y);
+          const mx = (a0.x + a1.x) / 2, my = (a0.y + a1.y) / 2;
+          g.quadraticCurveTo(a0.x, a0.y, mx, my); g.lineTo(a1.x, a1.y); g.stroke();
+        }
+      }
+    };
+    const down = (e) => { e.preventDefault(); c.setPointerCapture(e.pointerId); cur = [pos(e)]; strokes.push(cur); redraw(); };
+    const move = (e) => { if (!cur) return; e.preventDefault(); const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e]; for (const x of evs) cur.push(pos(x)); redraw(); };
+    const up = () => { if (cur) { cur = null; onChange && onChange(strokes.length); } };
+    c.addEventListener('pointerdown', down); c.addEventListener('pointermove', move);
+    c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+    padRef.current = {
+      undo: () => { strokes.pop(); redraw(); onChange && onChange(strokes.length); },
+      clear: () => { strokes.length = 0; redraw(); onChange && onChange(0); },
+      count: () => strokes.length,
+      // crop to the writing and return a small PNG
+      exportPng: () => {
+        let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (const st of strokes) for (const p of st) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+        if (x1 < x0) return null;
+        const padPx = 8; x0 = Math.max(0, x0 - padPx); y0 = Math.max(0, y0 - padPx); x1 = Math.min(r.width, x1 + padPx); y1 = Math.min(r.height, y1 + padPx);
+        const scale = Math.min(2, 120 / Math.max(1, y1 - y0), 900 / Math.max(1, x1 - x0));
+        const o = document.createElement('canvas'); o.width = Math.max(1, Math.round((x1 - x0) * scale)); o.height = Math.max(1, Math.round((y1 - y0) * scale));
+        const og = o.getContext('2d'); og.drawImage(c, x0 * dpr, y0 * dpr, (x1 - x0) * dpr, (y1 - y0) * dpr, 0, 0, o.width, o.height);
+        const png = o.toDataURL('image/png');
+        // a white-backed JPEG copy for Claude to read
+        const w = document.createElement('canvas'); w.width = o.width; w.height = o.height; const wg = w.getContext('2d'); wg.fillStyle = '#fff'; wg.fillRect(0, 0, w.width, w.height); wg.drawImage(o, 0, 0);
+        return { png, jpegB64: w.toDataURL('image/jpeg', 0.9).split(',')[1] };
+      }
+    };
+    return () => { c.removeEventListener('pointerdown', down); c.removeEventListener('pointermove', move); c.removeEventListener('pointerup', up); c.removeEventListener('pointercancel', up); };
+  }, []);
+  return html`<canvas ref=${cv} class="inkpad" aria-label="Write here with your finger"></canvas>`;
 }
 
 // ---------------------------------------------------------------- icons
@@ -168,7 +269,7 @@ function Chip({ on, color = '#1F1E24', dot, label, onClick }) {
 }
 
 // ---------------------------------------------------------------- welcome (family code)
-function Welcome({ onDone, initialError }) {
+function Welcome({ onDone, initialError, keeping }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(initialError || '');
@@ -183,6 +284,7 @@ function Welcome({ onDone, initialError }) {
   return html`<div class="welcome">
     <h1>Our Diary</h1>
     <div class="hint" style="font-size:15px">Type the family code David sent you. You only need to do this once on this phone.</div>
+    ${keeping && html`<div class="hint" style="font-size:15px">Everything you've already written on this phone will be kept and shared.</div>`}
     <label class="label" for="fc">Family code</label>
     <input id="fc" class="field" value=${code} onInput=${(e) => setCode(e.target.value)} placeholder="e.g. rose-maple-tide-42" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" onKeyDown=${(e) => e.key === 'Enter' && go()} />
     ${err && html`<div class="err">${err}</div>`}
@@ -227,7 +329,7 @@ function App() {
     const m = location.hash.match(/code=([a-z0-9-]+)/i);
     if (m) {
       const c = m[1].toLowerCase();
-      update((p) => (p.code === c ? p : { ...p, code: c, cursor: null }));
+      update((p) => (p.code === c ? p : p.code === 'local-only' ? joinStore(p, c, null) : { ...p, code: c, cursor: null }));
       history.replaceState(null, '', location.pathname + location.search);
     }
   }, []);
@@ -235,7 +337,7 @@ function App() {
   // ------------------------------------------------ sync
   const sync = async (withCalendar) => {
     const cur0 = stRef.current;
-    if (!cur0.code || !API_URL || syncing.current) return;
+    if (!cur0.code || cur0.code === 'local-only' || !API_URL || syncing.current) return;
     syncing.current = true; setSyncState('syncing');
     try {
       const sent = cur0.dirty.map((id) => cur0.entries[id]).filter(Boolean);
@@ -346,7 +448,7 @@ function App() {
     if (dayCache.has(d)) return dayCache.get(d);
     const out = [];
     for (const e of diary) {
-      if (occursOn(e, d)) out.push({ key: 'd:' + e.id + ':' + d, kind: 'diary', entry: e, date: d, time: e.time || '', allDay: !!e.allDay, title: e.title, tag: e.tag || '', done: (e.doneOn || []).includes(d), repeat: e.repeat || '', src: e.via === 'diary photo' ? 'Our diary, from a photo' : 'Our diary' });
+      if (occursOn(e, d)) out.push({ key: 'd:' + e.id + ':' + d, kind: 'diary', entry: e, date: d, time: e.time || '', allDay: !!e.allDay, title: e.title, ink: e.ink || '', tag: e.tag || '', done: (e.doneOn || []).includes(d), repeat: e.repeat || '', src: e.via === 'diary photo' ? 'Our diary, from a photo' : 'Our diary' });
     }
     for (const it of eventsByDate[d] || []) out.push(it);
     out.sort(byTime);
@@ -447,8 +549,9 @@ function App() {
     showToast(`Deleted “${before.title}”.`, 'Undo', () => putEntry({ ...before, deleted: false }));
   };
 
-  if (!s.code) {
-    return html`<div class="app"><${Welcome} initialError=${codeError} onDone=${(code, hello) => { setCodeError(''); update((p) => ({ ...loadStore(), entries: {}, dirty: [], code, cursor: null, tags: hello.tags && hello.tags.length ? hello.tags : p.tags, calendars: hello.calendars || [], photo: !!hello.photo })); }} /></div>`;
+  if (!s.code || (API_URL && s.code === 'local-only')) {
+    const keeping = s.code === 'local-only' && Object.keys(s.entries).length > 0;
+    return html`<div class="app"><${Welcome} keeping=${keeping} initialError=${codeError} onDone=${(code, hello) => { setCodeError(''); update((p) => joinStore(p, code, hello)); setTimeout(() => sync(true), 50); }} /></div>`;
   }
 
   // ------------------------------------------------ header
@@ -472,7 +575,7 @@ function App() {
   const unit = view === 'day' ? 'day' : view;
 
   // ------------------------------------------------ views
-  const itemTitle = (it, done) => html`<span class=${'ttl' + (done ? ' done' : '') + (hand ? ' hand' : '')}>${it.title}</span>`;
+  const itemTitle = (it, done) => it.ink ? html`<img class=${'inkimg' + (done ? ' done' : '')} src=${it.ink} alt=${it.title} />` : html`<span class=${'ttl' + (done ? ' done' : '') + (hand ? ' hand' : '')}>${it.title}</span>`;
 
   const DayPage = () => {
     const allDay = dayItems.filter((e) => e.allDay);
@@ -653,9 +756,26 @@ function App() {
 
   const isLocal = !API_URL || s.code === 'local-only';
   function close() { setSheet(''); setDetail(null); }
+  const inkBusy = useRef(new Set());
+  const recognizeInk = async (entry, jpegB64) => {
+    if (inkBusy.current.has(entry.id)) return;
+    const st0 = stRef.current; const local = !API_URL || st0.code === 'local-only';
+    if (local ? !st0.claudeKey : !st0.photo) return;
+    inkBusy.current.add(entry.id);
+    try {
+      let b64 = jpegB64;
+      if (!b64) b64 = await pngToJpegB64(entry.ink);
+      const r = local ? await claudeImageDirect(st0.claudeKey, b64, 'image/jpeg', INK_PROMPT, INK_SCHEMA) : await api(st0.code, 'readInk', { image: b64 });
+      const latest = stRef.current.entries[entry.id] || entry;
+      if (latest.deleted) return;
+      const time = /^\d{2}:\d{2}$/.test(r.time || '') ? r.time : '';
+      putEntry({ ...latest, title: (r.text || '').trim() || 'Handwritten note', inkPending: false, inkUnsure: r.unsure || '', time: latest.timeSetByHand ? latest.time : (latest.allDay ? '' : time || latest.time || ''), allDay: latest.allDay || !!r.all_day });
+    } catch (_) { /* try again next time the app opens */ } finally { inkBusy.current.delete(entry.id); }
+  };
+  useEffect(() => { for (const e of diary) if (e.ink && e.inkPending) recognizeInk(e); }, [s.claudeKey, s.photo, diary.length]);
   const pendingCount = s.dirty.length;
   const photoOn = isLocal ? !!s.claudeKey : s.photo;
-  const A = { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount };
+  const A = { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount };
   return html`<div class="app">
     <div class="head">
       <div style="flex:1;min-width:0"><h1>${headTitle}</h1>
@@ -698,7 +818,7 @@ function App() {
 // ================================================================ sheets (closures over App state)
 
 function DetailSheet({ a, it: itIn }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   // re-read the live version so tag changes show immediately
   const fresh = itemsOn(itIn.date).find((x) => x.key === itIn.key) || itIn;
   const it = fresh;
@@ -711,7 +831,9 @@ function DetailSheet({ a, it: itIn }) {
       <div style="display:flex;align-items:flex-start;gap:8px">
         <div style="flex:1;min-width:0">
           ${isDiary
-            ? html`<input aria-label="Title" class=${'field' + (hand ? ' hand' : '')} style="font-weight:700;font-size:20px;border-color:transparent;padding:4px 0" value=${title} onInput=${(ev) => setTitle(ev.target.value)} onBlur=${saveTitle} />`
+            ? e.ink ? html`<div><img class="inkbig" src=${e.ink} alt="Handwritten note" />
+                <div class="hint" style="margin-top:4px">${e.inkPending ? (photoOn ? 'Claude is reading this…' : 'Claude can read this once handwriting reading is switched on.') : html`Claude read this as: <b>${e.title}</b>`}${e.inkUnsure ? html`<br />Not sure about: ${e.inkUnsure}` : ''}</div></div>`
+            : html`<input aria-label="Title" class=${'field' + (hand ? ' hand' : '')} style="font-weight:700;font-size:20px;border-color:transparent;padding:4px 0" value=${title} onInput=${(ev) => setTitle(ev.target.value)} onBlur=${saveTitle} />`
             : html`<div style=${hand ? 'font-family:var(--hand);font-size:32px;font-weight:700;line-height:1.05' : 'font-size:22px;font-weight:700;line-height:1.2'}>${it.title}</div>`}
           <div style="font-size:14px;color:#5B5862;margin-top:4px">${longDate(it.date)}, ${it.allDay ? 'all day' : it.time ? timeText(it) + (it.end ? ' to ' + timeText({ time: it.end }) : '') : 'to-do'}</div>
         </div>
@@ -731,7 +853,7 @@ function DetailSheet({ a, it: itIn }) {
           <div class="kv"><span>Calendar</span><span style="font-weight:500">${it.src}</span></div>
           ${it.repeat && html`<div class="kv"><span>Repeats</span><span style="font-weight:500">Yes</span></div>`}
           ${it.ev.location && html`<div class="kv"><span>Where</span><span style="font-weight:500;text-align:right">${it.ev.location}</span></div>`}
-          <div class="hint" style="padding-top:10px">This comes from your shared Google calendar. To change its time or delete it, use Google Calendar. The tag you pick here stays in the diary.</div>
+          <div class="hint" style="padding-top:10px">This comes from ${it.src}. To change its time or delete it, use that calendar's own app. The tag you pick here stays in the diary.</div>
         `}
       </div>
       <div style="display:flex;gap:10px;margin-top:12px">
@@ -742,16 +864,32 @@ function DetailSheet({ a, it: itIn }) {
 }
 
 function WriteSheet({ a }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [draft, setDraft] = useState('');
   const [tag, setTag] = useState('');
   const [repeat, setRepeat] = useState('Never');
   const [allDay, setAllDay] = useState(false);
   const [day, setDay] = useState(cur);
+  const [mode, setMode] = useState(s.settings.writeMode || 'type');
+  const [strokes, setStrokes] = useState(0);
+  const [handTime, setHandTime] = useState('');
+  const pad = useRef(null);
   const p = parseDraft(draft);
+  const canSave = mode === 'hand' ? strokes > 0 : !!draft.trim();
+  const readerOn = isLocal ? !!s.claudeKey : !!s.photo;
   const hint = !draft.trim() ? '' : allDay ? 'Shows across the top of the day as an all-day entry' : p.time ? `Goes on the timeline at ${fmtTime(p.time).t} ${fmtTime(p.time).ap}` : 'No time, so it goes under To-dos and notes';
+  const pickMode = (m) => { setMode(m); if (m !== s.settings.writeMode) setSetting('writeMode', m); };
   const save = () => {
-    if (!draft.trim()) return;
+    if (!canSave) return;
+    if (mode === 'hand') {
+      const out = pad.current && pad.current.exportPng(); if (!out) return;
+      const entry = putEntry({ id: uuid(), kind: 'entry', date: day, time: allDay ? '' : handTime, timeSetByHand: !!handTime, allDay, title: 'Handwritten note', ink: out.png, inkPending: true, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() });
+      recognizeInk(entry, out.jpegB64);
+      close(); setFilters([]);
+      if (day !== cur) openDay(day);
+      showToast(readerOn ? 'Saved in your handwriting. Claude is reading it…' : 'Saved in your handwriting.');
+      return;
+    }
     const entry = { id: uuid(), kind: 'entry', date: day, time: allDay ? '' : p.time, allDay, title: allDay ? draft.trim() : p.title, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() };
     putEntry(entry);
     close(); setFilters([]);
@@ -761,21 +899,34 @@ function WriteSheet({ a }) {
   return html`<div class="scrim" onClick=${(ev) => ev.target === ev.currentTarget && close()}>
     <div class="bsheet sheet" role="dialog" aria-label="New entry">
       <div class="sheetHead"><h2>New entry · ${shortDate(day)}</h2><button class="closebtn" aria-label="Close" onClick=${close}>${Ic.x()}</button></div>
+      <div class="segs" style="grid-template-columns:repeat(2,minmax(0,1fr));margin:0">
+        <button class=${'seg' + (mode === 'type' ? ' on' : '')} aria-pressed=${mode === 'type' ? 'true' : 'false'} onClick=${() => pickMode('type')}>Type</button>
+        <button class=${'seg' + (mode === 'hand' ? ' on' : '')} aria-pressed=${mode === 'hand' ? 'true' : 'false'} onClick=${() => pickMode('hand')}>Write by hand</button>
+      </div>
+      ${mode === 'hand' ? html`
+      <div class="hint">Write with your finger, just like in your diary. ${readerOn ? 'Claude reads it so you can search for it later.' : 'It is kept in your handwriting.'}</div>
+      <${InkPad} padRef=${pad} onChange=${setStrokes} />
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:-4px">
+        <button class="sbtn" disabled=${!strokes} onClick=${() => pad.current && pad.current.undo()}>Undo</button>
+        <button class="sbtn" disabled=${!strokes} onClick=${() => pad.current && pad.current.clear()}>Clear</button>
+      </div>
+      <div class="kv" style="border-top:1px solid #EFEBE3"><span>Time (optional)</span><span style="display:flex;gap:6px;align-items:center"><input type="time" value=${handTime} onChange=${(e) => setHandTime(e.target.value)} />${handTime && html`<button class="linkbtn" style="height:32px;font-size:13px" onClick=${() => setHandTime('')}>Clear</button>`}</span></div>
+      ` : html`
       <label for="draft" class="hint">Write it like you would in your diary. Add a time such as “3pm” to put it on the timeline.</label>
       <input id="draft" class=${'field' + (hand ? ' hand' : '')} value=${draft} onInput=${(e) => setDraft(e.target.value)} placeholder="Dentist 3pm" autocomplete="off" onKeyDown=${(e) => e.key === 'Enter' && save()} ref=${(el) => el && !el.dataset.f && (el.dataset.f = 1, setTimeout(() => el.focus(), 300))} />
-      <div style="font-size:13px;color:#4F6B3F;min-height:18px">${hint}</div>
-      <div class="kv" style="border-top:1px solid #EFEBE3"><span>Day</span><input type="date" value=${day} onChange=${(e) => e.target.value && setDay(e.target.value)} /></div>
+      <div style="font-size:13px;color:#4F6B3F;min-height:18px">${hint}</div>`}
+      <div class="kv" style=${mode === 'hand' ? '' : 'border-top:1px solid #EFEBE3'}><span>Day</span><input type="date" value=${day} onChange=${(e) => e.target.value && setDay(e.target.value)} /></div>
       <div class="kv"><span>All day (birthdays, holidays)</span><${Switch} on=${allDay} label="All day" onToggle=${() => setAllDay(!allDay)} /></div>
       <div class="label" style="margin-top:4px">Tag</div>
       <div class="chips">${s.tags.map((t) => html`<${Chip} on=${tag === t.key} color=${t.color} dot=${t.color} label=${t.name} onClick=${() => setTag(tag === t.key ? '' : t.key)} />`)}</div>
       <div class="label" style="margin-top:4px">Repeat</div>
       <div class="chips">${REPEATS.map((r) => html`<${Chip} on=${repeat === r} label=${r} onClick=${() => setRepeat(r)} />`)}</div>
-      <button class="bigbtn" style="margin-top:6px" disabled=${!draft.trim()} onClick=${save}>Save</button>
+      <button class="bigbtn" style="margin-top:6px" disabled=${!canSave} onClick=${save}>Save</button>
     </div></div>`;
 }
 
 function TagSheet({ a }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [name, setName] = useState('');
   const [color, setColor] = useState('#3F7A3A');
   const countFor = (k) => diary.filter((e) => e.tag === k).length;
@@ -811,7 +962,7 @@ function TagSheet({ a }) {
 }
 
 function SearchSheet({ a }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const q = query.trim().toLowerCase();
   const results = [];
   if (q) {
@@ -848,7 +999,7 @@ function SearchSheet({ a }) {
 }
 
 function SettingsSheet({ a }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [showCode, setShowCode] = useState(false);
   const [keyDraft, setKeyDraft] = useState('');
   const restoreRef = useRef(null);
@@ -947,15 +1098,17 @@ function SettingsSheet({ a }) {
 }
 
 function AddCalendarSheet({ a }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const [kind, setKind] = useState('google');
   const [url, setUrl] = useState('');
   const [name, setName] = useState('Shared calendar');
+  const pick = (k) => { setKind(k); setErr(''); setName(k === 'google' ? 'Shared calendar' : "Pamela's iPhone calendar"); };
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const add = async () => {
     setBusy(true); setErr('');
     try {
-      const r = await api(s.code, 'addCalendar', { url, name, color: '#2F5FD0' });
+      const r = await api(s.code, 'addCalendar', { url, name, color: kind === 'google' ? '#2F5FD0' : '#C2410C' });
       update((p) => ({ ...p, calendars: r.calendars, eventsAt: null }));
       setSheet('settings'); showToast(`Added “${r.added}”. Loading events…`); sync(true);
     } catch (e) { setErr(e.message || 'That link did not work.'); }
@@ -964,19 +1117,25 @@ function AddCalendarSheet({ a }) {
   return html`<div class="scrim" onClick=${(ev) => ev.target === ev.currentTarget && setSheet('settings')}>
     <div class="bsheet sheet" role="dialog" aria-label="Add a calendar">
       <div class="sheetHead"><h2>Add a calendar</h2><button class="closebtn" aria-label="Close" onClick=${() => setSheet('settings')}>${Ic.x()}</button></div>
-      <div class="hint">On a computer, open Google Calendar. Go to Settings, click your shared calendar on the left, scroll to <b>Integrate calendar</b>, and copy the <b>Secret address in iCal format</b>. Paste it here.</div>
+      <div class="chips" role="group" aria-label="Which calendar">
+        <${Chip} on=${kind === 'google'} label="Google calendar" onClick=${() => pick('google')} />
+        <${Chip} on=${kind === 'apple'} label="iPhone calendar" onClick=${() => pick('apple')} />
+      </div>
+      ${kind === 'google'
+        ? html`<div class="hint">On a computer, open Google Calendar. Go to Settings, click your shared calendar on the left, scroll to <b>Integrate calendar</b>, and copy the <b>Secret address in iCal format</b>. Paste it here.</div>`
+        : html`<div class="hint">On the iPhone, open the <b>Calendar</b> app and tap <b>Calendars</b> at the bottom. Tap the <b>(i)</b> next to the calendar, switch on <b>Public Calendar</b>, then tap <b>Share Link…</b> and <b>Copy</b>. Come back here and paste it.</div>`}
       <label class="label" for="calurl">Calendar link</label>
-      <input id="calurl" class="field" style="font-size:14px" value=${url} onInput=${(e) => setUrl(e.target.value)} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" autocapitalize="none" autocomplete="off" spellcheck="false" />
+      <input id="calurl" class="field" style="font-size:14px" value=${url} onInput=${(e) => setUrl(e.target.value)} placeholder=${kind === 'google' ? 'https://calendar.google.com/calendar/ical/…/basic.ics' : 'webcal://p…-caldav.icloud.com/published/2/…'} autocapitalize="none" autocomplete="off" spellcheck="false" />
       <label class="label" for="calname">Name</label>
       <input id="calname" class="field" value=${name} onInput=${(e) => setName(e.target.value)} />
       ${err && html`<div class="err">${err}</div>`}
-      <div class="hint" style="font-size:12px">Keep this link private: anyone with it can see the calendar. The diary only reads it; to change shared events, use Google Calendar.</div>
+      <div class="hint" style="font-size:12px">Keep this link private: anyone with it can see the calendar. The diary only reads it; to change those events, use the calendar's own app.</div>
       <button class="bigbtn" disabled=${busy || !url.trim()} onClick=${add}>${busy ? 'Checking the link…' : 'Add calendar'}</button>
     </div></div>`;
 }
 
 function PhotoSheet({ a }) {
-  const { photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [step2, setStep] = useState('pick');
   const [img, setImg] = useState(null);
   const [found, setFound] = useState([]);
