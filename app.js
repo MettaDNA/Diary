@@ -262,10 +262,75 @@ const Ic = {
 function Switch({ on, label, onToggle }) {
   return html`<button role="switch" aria-checked=${on ? 'true' : 'false'} aria-label=${label} class=${'switch' + (on ? ' on' : '')} onClick=${onToggle}><span></span></button>`;
 }
-function Chip({ on, color = '#1F1E24', dot, label, onClick }) {
+// Icons come from Microsoft's free Fluent Emoji set (MIT), stored in lib/icons as "fe:<name>".
+const FAV_ICONS = ['red-heart', 'star', 'birthday-cake', 'party-popper', 'wrapped-gift', 'people-hugging', 'telephone-receiver', 'hot-beverage', 'fork-and-knife-with-plate', 'shopping-cart', 'house', 'pound-banknote', 'tooth', 'stethoscope', 'pill', 'hospital', 'woman-running', 'person-in-lotus-position', 'tulip', 'dog', 'automobile', 'airplane', 'beach-with-umbrella', 'books', 'scissors', 'christmas-tree', 'church', 'alarm-clock', 'envelope', 'sparkles'];
+const ICON_WORDS = {
+  doctor: 'stethoscope hospital health', dentist: 'tooth', bill: 'banknote money receipt', bills: 'banknote money receipt', money: 'banknote money coin', pay: 'banknote money',
+  birthday: 'cake gift balloon party', party: 'party balloon confetti', phone: 'telephone mobile', call: 'telephone mobile', coffee: 'beverage teacup', tea: 'teacup beverage',
+  lunch: 'fork plate sandwich', dinner: 'fork plate', meal: 'fork plate', restaurant: 'fork plate', shop: 'cart bag', shopping: 'cart bag', holiday: 'beach airplane luggage',
+  hair: 'barber scissors haircut', gym: 'running weight', exercise: 'running weight', walk: 'walking hiking', yoga: 'lotus', garden: 'plant tulip seedling flower', medicine: 'pill syringe',
+  car: 'automobile', love: 'heart', christmas: 'christmas santa', family: 'family people woman man baby', mum: 'woman', dad: 'man', church: 'church', reminder: 'bell alarm pushpin',
+  appointment: 'calendar alarm', work: 'briefcase laptop', school: 'school books', church_: '', vet: 'dog cat paw', pet: 'dog cat paw', clean: 'broom sponge', wash: 'basket soap'
+};
+function firstEmoji(t) {
+  try { for (const g of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t)) if (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(g.segment)) return g.segment; } catch (_) { /* older browser */ }
+  const m = t.match(/\p{Extended_Pictographic}️?/u); return m ? m[0] : '';
+}
+const iconUrl = (ic) => './lib/icons/' + ic.slice(3) + '.svg';
+let iconIndex = null;
+async function loadIconIndex() {
+  if (!iconIndex) iconIndex = fetch('./lib/icons.json').then((r) => r.json()).catch(() => { iconIndex = null; return { cats: [] }; });
+  return iconIndex;
+}
+function Icon({ ic, size = 20 }) {
+  if (!ic) return '';
+  if (ic.startsWith('fe:')) return html`<img class="eicon" src=${iconUrl(ic)} width=${size} height=${size} alt="" loading="lazy" />`;
+  return html`<span class="eicon" style=${`font-size:${size - 2}px`} aria-hidden="true">${ic}</span>`;
+}
+function IconLibrary({ value, onPick, onClose }) {
+  const [idx, setIdx] = useState(null);
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('Favourites');
+  useEffect(() => { loadIconIndex().then(setIdx); }, []);
+  const cats = idx ? [['Favourites', FAV_ICONS], ...idx.cats] : [['Favourites', FAV_ICONS]];
+  let list;
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length) {
+    const all = [...new Set(cats.flatMap((c) => c[1]))];
+    const terms = words.flatMap((w) => [w, ...((ICON_WORDS[w] || '').split(' ').filter(Boolean))]);
+    list = all.filter((n) => terms.some((t) => n.includes(t))).slice(0, 240);
+  } else list = (cats.find((c) => c[0] === cat) || cats[0])[1];
+  return html`<div class="iconlib" role="dialog" aria-label="Choose an icon">
+    <div class="sheetHead"><h2>Choose an icon</h2><button class="closebtn" aria-label="Close" onClick=${onClose}>${Ic.x()}</button></div>
+    <input class="field" type="search" placeholder="Search, e.g. cake, doctor, dog" value=${q} onInput=${(e) => setQ(e.target.value)} autocomplete="off" />
+    ${!words.length && html`<div class="chiprow noscroll">${cats.map((c) => html`<${Chip} on=${cat === c[0]} label=${c[0]} onClick=${() => setCat(c[0])} />`)}</div>`}
+    <div class="libgrid noscroll">
+      ${list.map((n) => { const ic = 'fe:' + n; return html`<button class=${'icon' + (value === ic ? ' on' : '')} aria-label=${n.replace(/-/g, ' ')} onClick=${() => { onPick(ic); onClose(); }}><img src=${iconUrl(ic)} width="28" height="28" alt="" loading="lazy" /></button>`; })}
+      ${words.length > 0 && list.length === 0 && html`<div class="hint" style="grid-column:1/-1">Nothing found for “${q}”. Try another word.</div>`}
+      ${!idx && cat !== 'Favourites' && html`<div class="hint" style="grid-column:1/-1">Loading icons…</div>`}
+    </div>
+    <label class="kv" style="border-top:1px solid #E5DFD3;padding-top:6px"><span>Or use any iPhone emoji</span>
+      <input class="icon own" aria-label="Type an emoji from the keyboard" placeholder="🙂" onInput=${(e) => { const em = firstEmoji(e.target.value); if (em) { onPick(em); onClose(); } else e.target.value = ''; }} /></label>
+    <div style="font-size:11px;color:#8C8893;text-align:center">Icons: Fluent Emoji by Microsoft (free to use). Tap the 🙂 key on the iPhone keyboard for its own emoji.</div>
+  </div>`;
+}
+function IconPicker({ value, onPick, quick = 11 }) {
+  const [open, setOpen] = useState(false);
+  const row = FAV_ICONS.slice(0, quick).map((n) => 'fe:' + n);
+  if (value && !row.includes(value)) row.unshift(value);
+  return html`<div class="icons" role="group" aria-label="Icon">
+    <button class=${'icon' + (!value ? ' on' : '')} aria-pressed=${!value ? 'true' : 'false'} aria-label="No icon" onClick=${() => onPick('')}><span style="font-size:13px;font-weight:600;color:#5B5862">None</span></button>
+    ${row.map((ic) => html`<button class=${'icon' + (value === ic ? ' on' : '')} aria-pressed=${value === ic ? 'true' : 'false'} aria-label=${ic.slice(3).replace(/-/g, ' ')} onClick=${() => onPick(value === ic ? '' : ic)}><${Icon} ic=${ic} size=${26} /></button>`)}
+    <button class="icon more" onClick=${() => setOpen(true)}>More…</button>
+    ${open && html`<${IconLibrary} value=${value} onPick=${onPick} onClose=${() => setOpen(false)} />`}
+  </div>`;
+}
+const withIcon = (it, tbk, extra = '') => html`<span class="tline"><${Icon} ic=${it.icon || ((tbk || {})[it.tag] || {}).icon} size=${16} /><span class="ell">${it.title}${extra}</span></span>`;
+
+function Chip({ on, color = '#1F1E24', dot, icon, label, onClick }) {
   return html`<button class=${'chip' + (on ? ' on' : '')} aria-pressed=${on ? 'true' : 'false'} onClick=${onClick}
     style=${on ? `background:${color};border-color:${color}` : ''}>
-    ${dot && html`<span class="dot" style=${`background:${on ? '#fff' : dot}`}></span>`}<span>${label}</span></button>`;
+    ${icon ? html`<${Icon} ic=${icon} size=${18} />` : dot && html`<span class="dot" style=${`background:${on ? '#fff' : dot}`}></span>`}<span>${label}</span></button>`;
 }
 
 // ---------------------------------------------------------------- welcome (family code)
@@ -436,7 +501,7 @@ function App() {
       const doneOv = overlays['done:' + ev.ext];
       const item = {
         key: 'c:' + ev.ext, kind: 'cal', ev, date: ev.date, time: ev.time, end: ev.end, allDay: ev.allDay, title: ev.title,
-        tag: ov ? ov.tag || '' : '', done: !!(doneOv && doneOv.done), repeat: ev.repeat, src: cal ? cal.name : 'Calendar', calColor: cal ? cal.color : '#2F5FD0'
+        tag: ov ? ov.tag || '' : '', icon: ov ? ov.icon || '' : '', done: !!(doneOv && doneOv.done), repeat: ev.repeat, src: cal ? cal.name : 'Calendar', calColor: cal ? cal.color : '#2F5FD0'
       };
       (m[ev.date] = m[ev.date] || []).push(item);
     }
@@ -448,7 +513,7 @@ function App() {
     if (dayCache.has(d)) return dayCache.get(d);
     const out = [];
     for (const e of diary) {
-      if (occursOn(e, d)) out.push({ key: 'd:' + e.id + ':' + d, kind: 'diary', entry: e, date: d, time: e.time || '', allDay: !!e.allDay, title: e.title, ink: e.ink || '', isPhoto: !!e.isPhoto, tag: e.tag || '', done: (e.doneOn || []).includes(d), repeat: e.repeat || '', src: e.via === 'diary photo' ? 'Our diary, from a photo' : 'Our diary' });
+      if (occursOn(e, d)) out.push({ key: 'd:' + e.id + ':' + d, kind: 'diary', entry: e, date: d, time: e.time || '', allDay: !!e.allDay, title: e.title, icon: e.icon || '', ink: e.ink || '', isPhoto: !!e.isPhoto, tag: e.tag || '', done: (e.doneOn || []).includes(d), repeat: e.repeat || '', src: e.via === 'diary photo' ? 'Our diary, from a photo' : 'Our diary' });
     }
     for (const it of eventsByDate[d] || []) out.push(it);
     out.sort(byTime);
@@ -542,6 +607,13 @@ function App() {
       putEntry(o ? { ...o, tag } : { id: uuid(), kind: 'overlay', key: k, tag });
     }
   };
+  const setItemIcon = (it, icon) => {
+    if (it.kind === 'diary') putEntry({ ...it.entry, icon });
+    else {
+      const k = 'ev:' + it.ev.cal + ':' + it.ev.uid; const o = overlays[k];
+      putEntry(o ? { ...o, icon } : { id: uuid(), kind: 'overlay', key: k, tag: '', icon });
+    }
+  };
   const deleteItem = (it) => {
     const before = it.entry;
     putEntry({ ...before, deleted: true });
@@ -575,7 +647,8 @@ function App() {
   const unit = view === 'day' ? 'day' : view;
 
   // ------------------------------------------------ views
-  const itemTitle = (it, done) => it.ink ? html`<img class=${'inkimg' + (done ? ' done' : '')} src=${it.ink} alt=${it.title} />` : html`<span class=${'ttl' + (done ? ' done' : '') + (hand ? ' hand' : '')}>${it.title}</span>`;
+  const iconEl = (it) => html`<${Icon} ic=${it.icon || (tagByKey[it.tag] || {}).icon} size=${20} />`;
+  const itemTitle = (it, done) => html`<span class="tline">${iconEl(it)}${it.ink ? html`<img class=${'inkimg' + (done ? ' done' : '')} src=${it.ink} alt=${it.title} />` : html`<span class=${'ttl' + (done ? ' done' : '') + (hand ? ' hand' : '')}>${it.title}</span>`}</span>`;
 
   const DayPage = () => {
     const allDay = dayItems.filter((e) => e.allDay);
@@ -610,7 +683,7 @@ function App() {
         <button class="tick" aria-label=${(it.done ? 'Mark not done: ' : 'Mark done: ') + it.title} aria-pressed=${it.done ? 'true' : 'false'} onClick=${() => toggleDone(it)}>
           <span class=${'box' + (it.done ? ' on' : '')}>${it.done && Ic.check('#fff', 13)}</span></button>
         <button class="row" style="flex:1;min-width:0;height:44px;padding-left:2px;gap:8px" onClick=${() => { setDetail(it); setSheet('detail'); }}>
-          ${it.isPhoto ? html`<img class="picthumb" src=${it.ink} alt="" />` : ''}
+          ${iconEl(it)}${it.isPhoto ? html`<img class="picthumb" src=${it.ink} alt="" />` : ''}
           ${it.ink && !it.isPhoto ? html`<img class=${'inkimg' + (it.done ? ' done' : '')} src=${it.ink} alt=${it.title} />` : html`<span class=${'ttl' + (it.done ? ' done' : '') + (hand ? ' hand' : '')} style="font-weight:500">${it.title}</span>`}
           ${t && html`<span style=${`flex-shrink:0;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:${t.color}`}><span class="dot s7" style=${`background:${t.color}`}></span>${t.name}</span>`}
         </button></div>`; })}
@@ -658,7 +731,7 @@ function App() {
           <div style="width:40px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:2px">
             <span class="dow">${WEEKDAYS[dd.getDay()].slice(0, 3)}</span><span class=${'dnum' + (d === today ? ' today' : '')}>${dd.getDate()}</span></div>
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
-            ${items.slice(0, 2).map((it) => html`<div class="witem"><span class="dot s7" style=${`background:${colorOf(it)}`}></span><span class="wt">${timeShort(it)}</span><span class="ell">${it.title}</span></div>`)}
+            ${items.slice(0, 2).map((it) => html`<div class="witem"><span class="dot s7" style=${`background:${colorOf(it)}`}></span><span class="wt">${timeShort(it)}</span>${withIcon(it, tagByKey)}</div>`)}
             ${items.length > 2 && html`<span style="font-size:12px;color:#6A6670;padding-left:14px">+ ${items.length - 2} more</span>`}
             ${items.length === 0 && html`<span style="font-size:13px;color:#8C8893">Nothing planned</span>`}
           </div></button>`;
@@ -685,7 +758,7 @@ function App() {
       <div class="card selcard">
         <div style="display:flex;align-items:center;justify-content:space-between"><div style="font-size:15px;font-weight:600">${longDate(cur)}</div>
           <button class="sbtn" onClick=${() => openDay(cur)}>Open day</button></div>
-        ${sel.slice(0, 3).map((it) => html`<div style="display:flex;align-items:center;gap:8px;font-size:14px;min-width:0"><span class="dot" style=${`background:${colorOf(it)}`}></span><span style="color:#5B5862;width:62px;flex-shrink:0;font-size:13px">${timeText(it)}</span><span class="ell">${it.title}</span></div>`)}
+        ${sel.slice(0, 3).map((it) => html`<div style="display:flex;align-items:center;gap:8px;font-size:14px;min-width:0"><span class="dot" style=${`background:${colorOf(it)}`}></span><span style="color:#5B5862;width:62px;flex-shrink:0;font-size:13px">${timeText(it)}</span>${withIcon(it, tagByKey)}</div>`)}
         ${sel.length > 3 && html`<div style="font-size:12px;color:#6A6670;padding-left:16px">+ ${sel.length - 3} more</div>`}
         ${sel.length === 0 && html`<div style="font-size:13px;color:#8C8893">Nothing planned.</div>`}
       </div></div>`;
@@ -727,7 +800,7 @@ function App() {
               <span>${d === today ? 'Today, ' : ''}${longDate(d)}${pd(d).getFullYear() !== pd(today).getFullYear() ? ' ' + pd(d).getFullYear() : ''}</span><span style="font-size:12px;font-weight:600;color:#2F5FD0">Open day</span></button>
             ${hits.filter((h) => h.date === d).map((it) => html`<button class="listbtn" onClick=${() => { setDetail(it); setSheet('detail'); }}>
               <span class="dot" style=${`background:${colorOf(it)}`}></span><span style="width:58px;flex-shrink:0;font-size:12px;color:#5B5862">${timeText(it)}</span>
-              <span class="ell" style="flex:1;min-width:0;font-size:14px">${it.title}</span><span style=${`font-size:11px;font-weight:600;color:${colorOf(it)};flex-shrink:0`}>${(tagByKey[it.tag] || {}).name}</span></button>`)}
+              <span class="ell" style="flex:1;min-width:0;font-size:14px">${withIcon(it, tagByKey)}</span><span style=${`font-size:11px;font-weight:600;color:${colorOf(it)};flex-shrink:0`}>${(tagByKey[it.tag] || {}).name}</span></button>`)}
           </div>`)}
           ${hits.length === 0 && html`<div style="padding:24px 0;text-align:center;font-size:14px;color:#6A6670">Nothing with that tag in this range.</div>`}
         </div>`;
@@ -740,7 +813,7 @@ function App() {
             <span style="font-size:15px;font-weight:600;flex:1">${t.name}</span><span style="font-size:12px;color:#6A6670">${mine.length} coming up</span></div>
           ${mine.slice(0, 3).map((it) => html`<button class="listbtn" onClick=${() => openDay(it.date)}>
             <span style="width:78px;flex-shrink:0;font-size:12px;color:#5B5862">${shortDate(it.date)}</span>
-            <span class="ell" style="flex:1;min-width:0;font-size:14px">${it.title}${it.time ? ', ' + timeText(it) : ''}</span>${Ic.right('#8C8893', 16)}</button>`)}
+            <span class="ell" style="flex:1;min-width:0;font-size:14px">${withIcon(it, tagByKey, it.time ? ', ' + timeText(it) : '')}</span>${Ic.right('#8C8893', 16)}</button>`)}
           ${mine.length === 0 && html`<div style="font-size:13px;color:#8C8893;padding:6px 0 8px">Nothing coming up.</div>`}
         </div>`;
       })}</div>`;
@@ -751,7 +824,7 @@ function App() {
         <button class="sbtn" style="height:36px;display:flex;align-items:center;gap:6px" onClick=${() => setSheet('tags')}>${Ic.plus('#1F1E24', 14)}Manage tags</button></div>
       <div class="chiprow noscroll" role="group" aria-label="Filter by tag">
         <${Chip} on=${!filters.length} label="All tags" onClick=${() => setFilters([])} />
-        ${s.tags.map((t) => { const on = filters.includes(t.key); return html`<${Chip} on=${on} color=${t.color} dot=${t.color} label=${t.name} onClick=${() => setFilters(on ? filters.filter((k) => k !== t.key) : [...filters, t.key])} />`; })}
+        ${s.tags.map((t) => { const on = filters.includes(t.key); return html`<${Chip} on=${on} color=${t.color} dot=${t.color} icon=${t.icon} label=${t.name} onClick=${() => setFilters(on ? filters.filter((k) => k !== t.key) : [...filters, t.key])} />`; })}
       </div>${body}`;
   };
 
@@ -776,7 +849,7 @@ function App() {
   useEffect(() => { for (const e of diary) if (e.ink && e.inkPending) recognizeInk(e); }, [s.claudeKey, s.photo, diary.length]);
   const pendingCount = s.dirty.length;
   const photoOn = isLocal ? !!s.claudeKey : s.photo;
-  const A = { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount };
+  const A = { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount };
   return html`<div class="app">
     <div class="head">
       <div style="flex:1;min-width:0"><h1>${headTitle}</h1>
@@ -819,7 +892,7 @@ function App() {
 // ================================================================ sheets (closures over App state)
 
 function DetailSheet({ a, it: itIn }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   // re-read the live version so tag changes show immediately
   const fresh = itemsOn(itIn.date).find((x) => x.key === itIn.key) || itIn;
   const it = fresh;
@@ -843,8 +916,10 @@ function DetailSheet({ a, it: itIn }) {
         </div>
         <button class="closebtn" aria-label="Close" onClick=${() => { saveTitle(); close(); }}>${Ic.x()}</button>
       </div>
+      <div class="label" style="margin-top:6px">Icon</div>
+      <${IconPicker} value=${it.icon || ''} onPick=${(ic) => setItemIcon(it, ic)} />
       <div class="label" style="margin-top:6px">Tag</div>
-      <div class="chips">${s.tags.map((t) => { const on = it.tag === t.key; return html`<${Chip} on=${on} color=${t.color} dot=${t.color} label=${t.name} onClick=${() => setItemTag(it, on ? '' : t.key)} />`; })}</div>
+      <div class="chips">${s.tags.map((t) => { const on = it.tag === t.key; return html`<${Chip} on=${on} color=${t.color} dot=${t.color} icon=${t.icon} label=${t.name} onClick=${() => setItemTag(it, on ? '' : t.key)} />`; })}</div>
       <div style="display:flex;flex-direction:column;border-top:1px solid #EFEBE3;margin-top:6px">
         ${isDiary ? html`
           <div class="kv"><span>Day</span><input type="date" value=${e.date} onChange=${(ev) => ev.target.value && (putEntry({ ...e, date: ev.target.value }), setSheet(''), openDay(ev.target.value))} /></div>
@@ -868,7 +943,7 @@ function DetailSheet({ a, it: itIn }) {
 }
 
 function WriteSheet({ a }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [draft, setDraft] = useState('');
   const [tag, setTag] = useState('');
   const [repeat, setRepeat] = useState('Never');
@@ -878,6 +953,7 @@ function WriteSheet({ a }) {
   const [strokes, setStrokes] = useState(0);
   const [handTime, setHandTime] = useState('');
   const [label, setLabel] = useState('');
+  const [icon, setIcon] = useState('');
   const pad = useRef(null);
   const p = parseDraft(draft);
   const canSave = mode === 'hand' ? strokes > 0 : !!draft.trim();
@@ -889,14 +965,14 @@ function WriteSheet({ a }) {
     if (mode === 'hand') {
       const out = pad.current && pad.current.exportPng(); if (!out) return;
       const words = label.trim();
-      const entry = putEntry({ id: uuid(), kind: 'entry', date: day, time: allDay ? '' : handTime, timeSetByHand: !!handTime, allDay, title: words || 'Handwritten note', ink: out.png, inkPending: !words, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() });
+      const entry = putEntry({ id: uuid(), kind: 'entry', date: day, time: allDay ? '' : handTime, timeSetByHand: !!handTime, allDay, title: words || 'Handwritten note', icon, ink: out.png, inkPending: !words, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() });
       if (!words) recognizeInk(entry, out.jpegB64);
       close(); setFilters([]);
       if (day !== cur) openDay(day);
       showToast(!words && readerOn ? 'Saved in your handwriting. Claude is reading it…' : 'Saved in your handwriting.');
       return;
     }
-    const entry = { id: uuid(), kind: 'entry', date: day, time: allDay ? '' : p.time, allDay, title: allDay ? draft.trim() : p.title, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() };
+    const entry = { id: uuid(), kind: 'entry', date: day, time: allDay ? '' : p.time, allDay, title: allDay ? draft.trim() : p.title, icon, tag, repeat: repeat === 'Never' ? '' : repeat, doneOn: [], createdAt: now() };
     putEntry(entry);
     close(); setFilters([]);
     if (day !== cur) openDay(day);
@@ -926,8 +1002,10 @@ function WriteSheet({ a }) {
       <div style="font-size:13px;color:#4F6B3F;min-height:18px">${hint}</div>`}
       <div class="kv" style=${mode === 'hand' ? '' : 'border-top:1px solid #EFEBE3'}><span>Day</span><input type="date" value=${day} onChange=${(e) => e.target.value && setDay(e.target.value)} /></div>
       <div class="kv"><span>All day (birthdays, holidays)</span><${Switch} on=${allDay} label="All day" onToggle=${() => setAllDay(!allDay)} /></div>
+      <div class="label" style="margin-top:4px">Icon</div>
+      <${IconPicker} value=${icon} onPick=${setIcon} />
       <div class="label" style="margin-top:4px">Tag</div>
-      <div class="chips">${s.tags.map((t) => html`<${Chip} on=${tag === t.key} color=${t.color} dot=${t.color} label=${t.name} onClick=${() => setTag(tag === t.key ? '' : t.key)} />`)}</div>
+      <div class="chips">${s.tags.map((t) => html`<${Chip} on=${tag === t.key} color=${t.color} dot=${t.color} icon=${t.icon} label=${t.name} onClick=${() => setTag(tag === t.key ? '' : t.key)} />`)}</div>
       <div class="label" style="margin-top:4px">Repeat</div>
       <div class="chips">${REPEATS.map((r) => html`<${Chip} on=${repeat === r} label=${r} onClick=${() => setRepeat(r)} />`)}</div>
       <button class="bigbtn" style="margin-top:6px" disabled=${!canSave} onClick=${save}>Save</button>
@@ -935,9 +1013,11 @@ function WriteSheet({ a }) {
 }
 
 function TagSheet({ a }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [name, setName] = useState('');
   const [color, setColor] = useState('#3F7A3A');
+  const [icon, setIcon] = useState('');
+  const [iconFor, setIconFor] = useState(null);
   const countFor = (k) => diary.filter((e) => e.tag === k).length;
   const del = (t) => {
     const before = s.tags;
@@ -947,23 +1027,26 @@ function TagSheet({ a }) {
   };
   const create = () => {
     const n = name.trim(); if (!n) return;
-    setTags([...s.tags, { key: 't' + uuid().slice(0, 8), name: n, color }]);
-    setName(''); showToast(`New tag “${n}” is ready to use.`);
+    setTags([...s.tags, { key: 't' + uuid().slice(0, 8), name: n, color, icon }]);
+    setName(''); setIcon(''); showToast(`New tag “${n}” is ready to use.`);
   };
   return html`<div class="scrim" onClick=${(ev) => ev.target === ev.currentTarget && close()}>
     <div class="bsheet sheet" role="dialog" aria-label="Manage tags">
       <div class="sheetHead"><h2>Manage tags</h2><button class="closebtn" aria-label="Close" onClick=${close}>${Ic.x()}</button></div>
       <div class="noscroll" style="display:flex;flex-direction:column;border:1px solid #EFEBE3;border-radius:14px;overflow-y:auto;max-height:240px">
         ${s.tags.map((t) => html`<div style="min-height:52px;display:flex;align-items:center;gap:10px;padding:0 4px 0 14px;border-bottom:1px solid #F0ECE4">
-          <span class="dot" style=${`width:12px;height:12px;border-radius:6px;background:${t.color}`}></span>
+          <button class="icon small" aria-label=${(t.icon ? 'Change icon for ' : 'Add an icon to ') + t.name} onClick=${() => setIconFor(t.key)} style=${`border-color:${t.color}`}>${t.icon ? html`<${Icon} ic=${t.icon} size=${22} />` : html`<span class="dot" style=${`width:12px;height:12px;border-radius:6px;background:${t.color}`}></span>`}</button>
           <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:15px;font-weight:600">${t.name}</span><span style="font-size:12px;color:#5B5862">${countFor(t.key)} ${countFor(t.key) === 1 ? 'entry' : 'entries'}</span></span>
           <button class="iconbtn" aria-label=${'Delete tag ' + t.name} onClick=${() => del(t)}>${Ic.trash}</button></div>`)}
         ${s.tags.length === 0 && html`<div style="padding:16px 14px;font-size:14px;color:#6A6670">No tags yet. Make one below.</div>`}
       </div>
-      <div style="font-size:12px;color:#6A6670">Deleting a tag keeps the entries. They just lose that tag.</div>
+      <div style="font-size:12px;color:#6A6670">Tap the circle to give a tag an icon. Entries with that tag show it. Deleting a tag keeps the entries. They just lose that tag.</div>
+      ${iconFor && html`<${IconLibrary} value=${(tagByKey[iconFor] || {}).icon || ''} onPick=${(ic) => setTags(s.tags.map((x) => x.key === iconFor ? { ...x, icon: ic } : x))} onClose=${() => setIconFor(null)} />`}
       <div style="font-size:16px;font-weight:700;margin-top:4px">New tag</div>
       <label for="tagname" class="hint">Name</label>
       <input id="tagname" class="field" value=${name} onInput=${(e) => setName(e.target.value)} placeholder="Garden" autocomplete="off" />
+      <div class="hint">Icon (optional)</div>
+      <${IconPicker} value=${icon} onPick=${setIcon} quick=${7} />
       <div class="hint">Colour</div>
       <div style="display:flex;gap:12px;flex-wrap:wrap">${SWATCHES.map(([c, l]) => html`<button aria-label=${l} aria-pressed=${color === c ? 'true' : 'false'} onClick=${() => setColor(c)} style=${`width:44px;height:44px;border-radius:22px;background:${c};border:3px solid ${color === c ? '#1F1E24' : '#fff'};box-shadow:0 0 0 1px #CFC9BE`}></button>`)}</div>
       <button class="bigbtn" disabled=${!name.trim()} onClick=${create}>Create tag</button>
@@ -971,7 +1054,7 @@ function TagSheet({ a }) {
 }
 
 function SearchSheet({ a }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const q = query.trim().toLowerCase();
   const results = [];
   if (q) {
@@ -1002,13 +1085,13 @@ function SearchSheet({ a }) {
     <div class="noscroll card" style="display:flex;flex-direction:column;overflow-y:auto;min-height:0">
       ${shown.map((it) => { const t = tagByKey[it.tag]; return html`<button onClick=${() => openDay(it.date, 'search')} style="min-height:52px;border:none;border-bottom:1px solid #F0ECE4;background:transparent;padding:6px 14px;display:flex;align-items:center;gap:10px;text-align:left">
         <span class="dot" style=${`background:${colorOf(it)}`}></span>
-        <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><span class="ell" style="font-size:15px;font-weight:500">${it.title}</span>
+        <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><span class="ell" style="font-size:15px;font-weight:500">${withIcon(it, tagByKey)}</span>
           <span style="font-size:12px;color:#5B5862">${shortDate(it.date)} · ${timeText(it)}${t ? html` · <span style=${`color:${t.color};font-weight:600`}>${t.name}</span>` : ''}</span></span></button>`; })}
     </div></div>`;
 }
 
 function SettingsSheet({ a }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [showCode, setShowCode] = useState(false);
   const [keyDraft, setKeyDraft] = useState('');
   const restoreRef = useRef(null);
@@ -1107,7 +1190,7 @@ function SettingsSheet({ a }) {
 }
 
 function AddCalendarSheet({ a }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [kind, setKind] = useState('google');
   const [url, setUrl] = useState('');
   const [name, setName] = useState('Shared calendar');
@@ -1144,7 +1227,7 @@ function AddCalendarSheet({ a }) {
 }
 
 function PhotoSheet({ a }) {
-  const { recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
+  const { setItemIcon, recognizeInk, photoOn, isLocal, s, hand, cur, today, itemsOn, putEntry, putEntries, setItemTag, deleteItem, close, openDay, setSheet, setFilters, filters, showToast, setTags, tagByKey, diary, query, setQuery, setView, setTagRange, setBackTo, setAnim, allDupGroups, mergeGroup, setSetting, sync, update, colorOf, pendingCount } = a;
   const [step2, setStep] = useState('pick');
   const [img, setImg] = useState(null);
   const [found, setFound] = useState([]);
